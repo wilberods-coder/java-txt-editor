@@ -1,4 +1,5 @@
 // шпора
+// путь для проверки /Users/dmitrynikolaenko/Documents/VSC/novyi-test.txt
 // функция это блок кода который можно вызвать
 // метод это функция внутри класса
 // класс это описание данных и методов
@@ -25,14 +26,15 @@
 // классы для ввода вывода и работы с файлами
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
-import java.io.RandomAccessFile;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -46,6 +48,16 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 
 public class TxtEditor {
+    private static final String MENU = """
+
+            1. Создать файл и записать текст
+            2. Прочитать файл
+            3. Дописать текст
+            4. Удалить файл
+            5. Информация о файле
+            0. Выход
+            Выберите действие:\s""";
+
     // регулярка берёт буквы и цифры и разрешает дефис и апостроф внутри слова
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+(?:[-’'][\\p{L}\\p{N}]+)*");
     // перенос строки берём из настроек системы
@@ -71,15 +83,7 @@ public class TxtEditor {
     private void run() throws IOException {
         // после каждого действия снова показываем меню
         while (true) {
-            OUTPUT.print("""
-
-                    1. Создать файл и записать текст
-                    2. Прочитать файл
-                    3. Дописать текст
-                    4. Удалить файл
-                    5. Информация о файле
-                    0. Выход
-                    Выберите действие:\s""");
+            OUTPUT.print(MENU);
 
             // конец ввода и ноль завершают работу
             String choice = console.readLine();
@@ -105,9 +109,9 @@ public class TxtEditor {
             try {
                 Path path = txtPath(filename);
                 switch (choice) {
-                    case "1" -> createFile(path);
+                    case "1" -> saveText(path, CREATE_NEW);
                     case "2" -> printFile(existingFile(path));
-                    case "3" -> appendText(existingFile(path));
+                    case "3" -> saveText(existingFile(path), APPEND);
                     case "4" -> deleteFile(path);
                     case "5" -> printInfo(existingFile(path));
                 }
@@ -149,22 +153,56 @@ public class TxtEditor {
         return realPath;
     }
 
-    private void createFile(Path path) throws IOException {
-        // находим существующую папку и добавляем к ней имя нового файла
-        Path target = path.getParent().toRealPath().resolve(path.getFileName());
-        if (Files.exists(target)) {
-            throw new FileAlreadyExistsException(target.toString());
+    private void saveText(Path path, StandardOpenOption mode) throws IOException {
+        boolean creating = mode == CREATE_NEW;
+        if (creating) {
+            // убеждаемся что папка есть а файл с таким именем ещё не создан
+            Path folder = path.getParent().toRealPath();
+            path = folder.resolve(path.getFileName());
+            if (Files.exists(path)) {
+                throw new FileAlreadyExistsException(path.toString());
+            }
         }
-        // сначала читаем весь ввод чтобы не создать файл если ввод оборвался
+
+        // чтение текста одинаковое для создания и добавления
         String text = readText();
         if (text == null) {
             return;
         }
-        // режим создания не даёт перезаписать файл если он уже появился
-        Files.writeString(target, text, UTF_8, WRITE, CREATE_NEW);
-        // создание вместе с записью считаем за одно изменение
-        changes.put(target.toRealPath(), 1);
-        OUTPUT.println("Файл создан.");
+        // если ввели только точку то дописывать нечего
+        if (!creating && text.isEmpty()) {
+            OUTPUT.println("Текст не добавлен.");
+            return;
+        }
+        if (!creating && needsNewLine(path)) {
+            text = NEW_LINE + text;
+        }
+
+        // режим определяет создаём файл или пишем в его конец
+        Files.writeString(path, text, UTF_8, WRITE, mode);
+        // меняем счётчик только после успешной записи
+        if (creating) {
+            changes.put(path.toRealPath(), 1);
+            OUTPUT.println("Файл создан.");
+        } else {
+            int previous = changes.getOrDefault(path, 0);
+            changes.put(path, previous + 1);
+            OUTPUT.println("Текст добавлен.");
+        }
+    }
+
+    // перенос нужен если непустой файл заканчивается обычным символом
+    private boolean needsNewLine(Path path) throws IOException {
+        long size = Files.size(path);
+        if (size == 0) {
+            return false;
+        }
+        // пропускаем все байты кроме последнего
+        try (InputStream input = Files.newInputStream(path)) {
+            input.skipNBytes(size - 1);
+            int lastByte = input.read();
+            return lastByte != '\n' && lastByte != '\r';
+        }
     }
 
     private void printFile(Path path) throws IOException {
@@ -177,34 +215,6 @@ public class TxtEditor {
                 OUTPUT.println(line);
             }
         }
-    }
-
-    private void appendText(Path path) throws IOException {
-        String text = readText();
-        if (text == null) {
-            return;
-        }
-        // если ввели только точку то дописывать нечего
-        if (text.isEmpty()) {
-            OUTPUT.println("Текст не добавлен.");
-            return;
-        }
-        // смотрим последний байт без чтения всего файла
-        try (RandomAccessFile file = new RandomAccessFile(path.toFile(), "r")) {
-            if (file.length() > 0) {
-                file.seek(file.length() - 1);
-                int lastByte = file.read();
-                // отделяем новый текст если файл не кончается переносом строки
-                if (lastByte != '\n' && lastByte != '\r') {
-                    text = NEW_LINE + text;
-                }
-            }
-        }
-        // режим добавления пишет в конец файла и сохраняет старый текст
-        Files.writeString(path, text, UTF_8, WRITE, APPEND);
-        // после записи прибавляем один или заводим счётчик если его ещё нет
-        changes.merge(path, 1, Integer::sum);
-        OUTPUT.println("Текст добавлен.");
     }
 
     private void deleteFile(Path path) throws IOException {
